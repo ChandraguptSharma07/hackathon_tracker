@@ -135,7 +135,7 @@ the last refresh. The bot uses Discord's HTTP API and runs from GitHub Actions.
    in the destination channel. You can manage the bot in the
    [Discord Developer Portal](https://discord.com/developers/applications).
 2. In GitHub, open **Settings → Secrets and variables → Actions**. Add the bot token as
-   the repository secret `DISCORD_BOT_TOKEN`. Add the numeric channel ID as the repository
+   the repository secret `SHAKY_BOT_TOKEN`. Add the numeric channel ID as the repository
    variable `DISCORD_CHANNEL_ID`. In Discord, enable **Developer Mode**, then right-click
    the channel and choose **Copy Channel ID**.
 3. In **Actions → Update hackathons → Run workflow**, select `main` and enable
