@@ -124,7 +124,25 @@ uv run pytest
 
 `.github/workflows/update.yml` runs every 6 hours: tests, fetch, commit the refreshed JSON,
 and publish `web/` to GitHub Pages. Enable Pages with source "GitHub Actions" in the repo
-settings.
+settings. If Pages deployment fails, the workflow retries it twice using the same artifact.
+
+### Discord notifications
+
+The workflow can post a single digest of listings with open registration that appeared since
+the last refresh. The bot uses Discord's HTTP API and runs from GitHub Actions.
+
+1. Install your bot in the Discord server and give it **View Channel** and **Send Messages**
+   in the destination channel. You can manage the bot in the
+   [Discord Developer Portal](https://discord.com/developers/applications).
+2. In GitHub, open **Settings → Secrets and variables → Actions**. Add the bot token as
+   the repository secret `DISCORD_BOT_TOKEN`. Add the numeric channel ID as the repository
+   variable `DISCORD_CHANNEL_ID`. In Discord, enable **Developer Mode**, then right-click
+   the channel and choose **Copy Channel ID**.
+3. In **Actions → Update hackathons → Run workflow**, select `main` and enable
+   **Send a Discord bot connection test** to post one test message.
+
+Scheduled digests skip runs with no new open listings. Delivery errors appear as warnings
+in the workflow. If Discord is still unavailable after retries, that digest is skipped.
 
 ## Adding a source
 

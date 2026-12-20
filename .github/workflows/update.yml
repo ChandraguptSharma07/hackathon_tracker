@@ -4,14 +4,14 @@ on:
   schedule:
     - cron: "17 */6 * * *"  # every 6 hours
   workflow_dispatch:
+    inputs:
+      discord_test:
+        description: "Send a Discord bot connection test"
+        type: boolean
+        default: false
   push:
     branches: [main]
-    paths: ["web/**", "src/**", ".github/workflows/update.yml"]
-
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+    paths: ["web/**", "src/**", "tests/**", "pyproject.toml", "uv.lock", ".github/workflows/update.yml"]
 
 concurrency:
   group: update
@@ -19,10 +19,15 @@ concurrency:
 
 jobs:
   update:
+    if: ${{ !inputs.discord_test }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.retry_deploy.outputs.page_url || steps.final_deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -32,7 +37,12 @@ jobs:
         run: uv run --frozen pytest -q
 
       - name: Fetch all sources
-        run: uv run --frozen hackathon-tracker fetch
+        run: |
+          # A queued or rerun workflow may have checked out an older feed.
+          git fetch origin main
+          git show FETCH_HEAD:web/data/hackathons.json > "$RUNNER_TEMP/previous-hackathons.json"
+          cp "$RUNNER_TEMP/previous-hackathons.json" web/data/hackathons.json
+          uv run --frozen hackathon-tracker fetch
 
       - name: Commit refreshed data
         # A push to main during the run would reject ours; rebase onto it (keeping the
@@ -50,9 +60,60 @@ jobs:
           done
           exit 1
 
+      - name: Notify Discord
+        id: discord
+        continue-on-error: true
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ vars.DISCORD_CHANNEL_ID }}
+        run: |
+          uv run --frozen hackathon-tracker notify-discord \
+            --previous "$RUNNER_TEMP/previous-hackathons.json" \
+            --tracker-url https://chandraguptsharma07.github.io/hackathon_tracker/
+
+      - name: Report optional Discord delivery failure
+        if: steps.discord.outcome == 'failure'
+        run: echo "::warning::Discord delivery failed. See the Notify Discord step."
+
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
-      - id: deploy
+      - name: Deploy Pages
+        id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@v5
+
+      # The Pages API can briefly return no artifact after the upload succeeds.
+      - name: Wait before retrying Pages
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 15
+
+      - name: Retry Pages deployment
+        id: retry_deploy
+        if: steps.deploy.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Wait before final Pages retry
+        if: steps.retry_deploy.outcome == 'failure'
+        run: sleep 30
+
+      - name: Final Pages deployment attempt
+        id: final_deploy
+        if: steps.retry_deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+
+  discord-test:
+    if: inputs.discord_test && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Send Discord connection test
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ vars.DISCORD_CHANNEL_ID }}
+        run: uv run --frozen hackathon-tracker notify-discord --test

@@ -1,10 +1,15 @@
 import argparse
 import logging
+import os
+import re
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
+import httpx
+
+from .discord import digest, post_message
 from .pipeline import build_feed, load_previous, write_feed
 from .places import METRO_ALIASES, resolve
 from .sources import SOURCES
@@ -33,6 +38,41 @@ def _fetch(args, parser) -> int:
     return 0 if any(h.ok for h in feed.sources.values()) else 1
 
 
+def _notify_discord(args, parser) -> int:
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    if not token and not channel_id and not args.test:
+        print("Discord notification skipped. Bot credentials are unset.")
+        return 0
+    if not token or not re.fullmatch(r"[0-9]{1,20}", channel_id):
+        parser.error("set DISCORD_BOT_TOKEN and a numeric DISCORD_CHANNEL_ID")
+
+    if args.test:
+        content = "Hackathon Tracker is connected to this channel."
+    else:
+        if args.previous is None:
+            parser.error("notify-discord requires --previous or --test")
+        if len(args.tracker_url) > 300:
+            parser.error("--tracker-url must be at most 300 characters")
+        feed = load_previous(args.feed)
+        previous = load_previous(args.previous)
+        if feed is None or previous is None:
+            parser.error("notify-discord requires readable current and previous feeds")
+        content = digest(feed, previous, datetime.now(UTC), args.tracker_url)
+        if content is None:
+            print("No new listings with open registration.")
+            return 0
+
+    try:
+        with httpx.Client(timeout=10) as client:
+            post_message(client, channel_id, token, content)
+    except RuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print("Discord message delivered.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hackathon-tracker",
                                      description="Aggregate hackathon listings into one feed.")
@@ -42,6 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     fetch = sub.add_parser("fetch", help="fetch all sources and write the JSON feed")
     fetch.add_argument("--out", type=Path, default=DEFAULT_OUT)
     fetch.add_argument("--only", help="comma-separated source names, e.g. devpost,mlh")
+
+    notify = sub.add_parser("notify-discord", help="send a new-listings digest to Discord")
+    notify.add_argument("--feed", type=Path, default=DEFAULT_OUT)
+    notify.add_argument("--previous", type=Path, help="feed before the refresh")
+    notify.add_argument("--tracker-url", default="", help="link to the tracker in the digest")
+    notify.add_argument("--test", action="store_true", help="send a connection test message")
 
     serve = sub.add_parser("serve", help="refresh data if old, run the site, open the browser")
     serve.add_argument("--port", type=int, default=8000)
@@ -65,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sources":
         print("\n".join(SOURCES))
         return 0
+    if args.command == "notify-discord":
+        return _notify_discord(args, parser)
     if args.command == "serve":
         query = ""
         if args.metro:
